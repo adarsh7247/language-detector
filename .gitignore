@@ -1,0 +1,19 @@
+gitignore
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Editor
+.vscode/
+
+# Frontend
+node_modules/
+dist/
+
+# Local files and secrets
+.env
+backend/language.csv
+backend/my_own_language_model_old.joblib
+backend/my_own_language_model_v1.joblib
+backend/my_own_language_model_new.joblib

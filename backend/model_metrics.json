@@ -1,0 +1,32 @@
+{
+  "accuracy": 0.9898,
+  "macro_f1": 0.9906,
+  "train_samples": 62813,
+  "test_samples": 3912,
+  "languages": [
+    "Arabic",
+    "Chinese",
+    "Dutch",
+    "English",
+    "Estonian",
+    "French",
+    "Hindi",
+    "Indonesian",
+    "Japanese",
+    "Korean",
+    "Latin",
+    "Persian",
+    "Portuguese",
+    "Pushto",
+    "Romanian",
+    "Russian",
+    "Spanish",
+    "Swedish",
+    "Tamil",
+    "Thai",
+    "Turkish",
+    "Urdu"
+  ],
+  "sample_tests_passed": "21/22",
+  "sklearn_version": "1.9.1"
+}

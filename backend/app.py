@@ -1,89 +1,114 @@
-from flask import Flask, request, jsonify
-from flask_cors import CORS
-import joblib
+from pathlib import Path
 import re
+
+import joblib
+from flask import Flask, jsonify, request
+from flask_cors import CORS
 
 app = Flask(__name__)
 CORS(app)
 
-# Load model
-model = joblib.load("my_own_language_model.joblib")
+# Load the model from the same folder as this file,
+# so the backend works no matter which folder it is started from.
+MODEL_PATH = Path(__file__).resolve().parent / "my_own_language_model.joblib"
+model = joblib.load(MODEL_PATH)
 
-# Script pattern for languages
-script_map = {
-    "Hindi": r'[\u0900-\u097F]',
-    "Arabic": r'[\u0600-\u06FF]',
-    "Urdu": r'[\u0600-\u06FF]',
-    "Korean": r'[\uAC00-\uD7AF]',
-    "Tamil": r'[\u0B80-\u0BFF]',
-    "Thai": r'[\u0E00-\u0E7F]'
-}
+URL_PATTERN = re.compile(r"https?://\S+|www\.\S+")
 
-def detect_script(text):
-    for lang, pat in script_map.items():
-        if re.search(pat, text):
-            return lang
+# If the top two model scores are closer than this, the text is
+# too short or too mixed to name one language honestly.
+UNCERTAIN_MARGIN = 0.15
+
+
+def clean_text(text):
+    """Remove links and extra spaces before sending text to the model."""
+    text = URL_PATTERN.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# Some scripts are used by only one supported language, so the
+# script itself is a certain answer. Shared scripts are NOT here:
+# Arabic script is shared by Urdu/Arabic/Persian/Pushto and Latin
+# script by many languages, so those still go to the ML model.
+UNIQUE_SCRIPTS = [
+    ("Korean", r"[\uac00-\ud7a3]"),      # Hangul syllables
+    ("Japanese", r"[\u3040-\u30ff]"),    # Hiragana / Katakana
+    ("Chinese", r"[\u4e00-\u9fff]"),     # Han characters, no kana/hangul
+    ("Hindi", r"[\u0900-\u097f]"),       # Devanagari
+    ("Tamil", r"[\u0b80-\u0bff]"),       # Tamil
+    ("Thai", r"[\u0e00-\u0e7f]"),        # Thai
+    ("Russian", r"[\u0400-\u04ff]"),     # Cyrillic
+]
+
+
+def detect_unique_script(text):
+    """Return a language only when a unique script dominates the text."""
+    letters = [char for char in text if char.isalpha()]
+    if len(letters) < 2:
+        return None
+
+    for language, pattern in UNIQUE_SCRIPTS:
+        count = len(re.findall(pattern, text))
+        if count >= 2 and count / len(letters) >= 0.6:
+            return language
     return None
 
 
-# Greeting whitelist (corrects short-text errors)
-greet_map = {
-    "hello": "English",
-    "helloo": "English",
-    "helo": "English",
-    "hi": "English",
-    "hii": "English",
-    "hey": "English",
-
-    "ok": "English",
-    "okay": "English",
-    "yes": "English",
-    "no": "English",
-
-    "name": "English",
-    "myname": "English",
-    "yourname": "English",
-
-    "hola": "Spanish",
-    "namaste": "Hindi",
-    "salam": "Arabic",
-}
+# Letters from scripts the 22 supported languages actually use.
+# Text mostly in another script (for example Bengali or Greek)
+# cannot be one of the supported languages.
+SUPPORTED_SCRIPT_PATTERN = re.compile(
+    r"[A-Za-z\u00c0-\u024f"          # Latin script languages
+    r"\u0400-\u04ff"                 # Russian
+    r"\u0600-\u06ff"                 # Urdu / Arabic / Persian / Pushto
+    r"\u0900-\u097f"                 # Hindi
+    r"\u0b80-\u0bff"                 # Tamil
+    r"\u0e00-\u0e7f"                 # Thai
+    r"\u3040-\u30ff\u4e00-\u9fff"    # Japanese / Chinese
+    r"\uac00-\ud7a3]"                # Korean
+)
 
 
-# Final detection function
 def detect_language(text):
-    t = text.strip()
+    """Return the detected language, or mark the result uncertain."""
+    cleaned = clean_text(text)
+    if not cleaned:
+        return {"language": None, "uncertain": True}
 
-    # 1. Script-based detection
-    lang = detect_script(t)
-    if lang:
-        return lang
+    letters = [char for char in cleaned if char.isalpha()]
+    if not letters:
+        # Only numbers, emoji or symbols: there is no language here.
+        # Without this check the model guesses from an empty input.
+        return {"language": None, "uncertain": True}
 
-    # 2. Greeting/short words override
-    norm = re.sub(r'[^A-Za-z]', '', t.lower())
-    if norm in greet_map:
-        return greet_map[norm]
+    supported = len(SUPPORTED_SCRIPT_PATTERN.findall(cleaned))
+    if supported / len(letters) < 0.5:
+        return {"language": None, "uncertain": True}
 
-    # 3. Short-word fallback
-    if len(t) <= 3:
-        return "English"
+    script_language = detect_unique_script(cleaned)
+    if script_language:
+        return {"language": script_language, "uncertain": False}
 
-    # 4. ML model prediction
-    return model.predict([t])[0]
+    scores = model.decision_function([cleaned])[0]
+    top_two = sorted(scores, reverse=True)[:2]
+    if top_two[0] - top_two[1] < UNCERTAIN_MARGIN:
+        return {"language": None, "uncertain": True}
+
+    return {
+        "language": str(model.classes_[scores.argmax()]),
+        "uncertain": False,
+    }
 
 
-# API endpoint
 @app.route("/detect", methods=["POST"])
 def detect():
-    data = request.get_json()
-    text = data.get("text", "").strip()
+    data = request.get_json(silent=True) or {}
+    text = data.get("text", "")
 
-    if not text:
+    if not isinstance(text, str) or not text.strip():
         return jsonify({"error": "No text provided"}), 400
 
-    result = detect_language(text)
-
-    return jsonify({"language": result})
+    return jsonify(detect_language(text))
 
 
 @app.route("/", methods=["GET"])
@@ -92,4 +117,4 @@ def home():
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5800, debug=True)
+    app.run(host="127.0.0.1", port=5800, debug=False)
